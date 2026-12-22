@@ -1,5 +1,7 @@
-# RadSpeed desktop downloads
+# RadSpeed for Windows
 
-Installers and update files for the RadSpeed desktop app. The source code is private.
+**Already have RadSpeed?** Save your work, right-click RadSpeed beside the clock and choose **Check for updates**. Older versions may restart immediately. After updating, choose **Open RadSpeed Reader** from the same menu.
 
-Download the latest Windows installer from [Releases](../../releases/latest).
+If Reader is missing after an older installation updates, check for updates once more.
+
+For a new installation, use the [Windows download and setup guide](https://radspeed.com.au/powerscribe-companion#update). On a managed computer, follow your workplace’s software policy.
