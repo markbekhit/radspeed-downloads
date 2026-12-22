@@ -99,6 +99,8 @@ jobs:
             $prefs.start_with_windows = $false
             $prefs.auto_check_updates = $mode -eq 'current'
           }
+          $shellReady = [ReleaseQA.Window]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero
+          Write-Host "Windows desktop shell present - $shellReady"
           $setup = Start-Process $old -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -or (Get-Item $app).VersionInfo.ProductVersion -ne $previous) { throw 'Initial setup failed' }
           Write-Host "Installed $previous for this user"
@@ -121,7 +123,24 @@ jobs:
           Wait-Until 'New version at original path' 75 { (Test-Path $app) -and (Get-Item $app).VersionInfo.ProductVersion -eq $target }
           if ((Get-FileHash $app).Hash -ne $appDigest) { throw 'Installed binary mismatch' }
           $expected = if ($earlier) { 'RadSpeed' } else { 'RadSpeed Settings' }
-          Wait-Until 'Relaunched' 50 { Test-Window $expected }
+          $restart = $true
+          try { Wait-Until 'Relaunched' 25 { Test-Window $expected } } catch {
+            $restart = $false
+            $running = @(Get-Process radspeed -ErrorAction Ignore)
+            Write-Host "After package install - running instances $($running.Count), profile present $(Test-Path $settingsFile), main window $(Test-Window 'RadSpeed'), settings $(Test-Window 'RadSpeed Settings')"
+            if (!$running.Count) {
+              $manual = Start-Process $app -PassThru
+              Wait-Until 'Started normally from the same path' 35 {
+                if ($manual.HasExited) { throw "App quit immediately with $($manual.ExitCode)" }
+                Test-Window $expected
+              }
+            } else {
+              foreach ($p in $running) {
+                Write-Host "Responsive $($p.Responding), visible $($p.MainWindowHandle -ne [IntPtr]::Zero), same binary $($p.Path -eq $app)"
+              }
+              throw
+            }
+          }
           $registration = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'RadSpeed')
           if ($registration.Count -ne 1 -or $registration[0].DisplayVersion -notlike "$target*") { throw 'Expected one installation' }
           $after = Get-Content -Raw -LiteralPath $settingsFile | ConvertFrom-Json
@@ -134,3 +153,4 @@ jobs:
           $open = Start-Process $app -ArgumentList '--reader' -PassThru
           Wait-Until 'Reader connection window opened by the upgraded app' 75 { Test-Window 'Connect a computer | RadSpeed Reader' }
           Wait-Until 'One running app' 15 { $open.HasExited -and @(Get-Process radspeed).Count -eq 1 }
+          if (!$restart) { throw "App and Reader tested, but Windows did not relaunch the app automatically" }
