@@ -1,0 +1,136 @@
+name: Test the Windows download
+# Manual release acceptance check. Uses public installers only.
+on:
+  workflow_dispatch:
+    inputs:
+      path:
+        description: Installation to test
+        required: true
+        type: choice
+        options:
+          - package
+          - current
+          - older
+
+permissions: {}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify a single-user upgrade and open Reader
+        shell: pwsh
+        env:
+          TEST_PATH: ${{ inputs.path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable Windows host' }
+          $mode = $env:TEST_PATH
+          if ($mode -notin @('package','current','older')) { throw 'Choose a test path' }
+          $app = "$env:LOCALAPPDATA\RadSpeed\radspeed.exe"
+          $profileDir = "$env:APPDATA\com.radspeed.app"
+          $source = 'https://raw.githubusercontent.com/markbekhit/radspeed-downloads'
+          $public = 'https://radspeed.com.au/desktop'
+          $target = '0.2.41'
+          $targetName = "RadSpeed_$($target)_x64-setup.exe"
+          $targetDigest = '30684bac430a0f82e5bcbb6cf79764bb977d1b4f660cb2da7fbc4cf353b18daa'
+          $appDigest = 'd0753a0633b5ead3bd08a26c1f9077addf6a9aadc5655ccec38ffdb30f3a97a8'
+          function Assert-NoStartup {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+            if ($null -ne $k) {
+              try { if ('RadSpeed' -in $k.GetValueNames()) { throw 'Unexpected sign-in startup' } }
+              finally { $k.Dispose() }
+            }
+          }
+          function Wait-Until($step, [int]$seconds, [scriptblock]$test) {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while ($clock.Elapsed.TotalSeconds -lt $seconds) {
+              if (& $test) { Write-Host "Passed - $step"; return }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "Timed out - $step"
+          }
+          function Get-Package($uri, $digest, $file) {
+            Invoke-WebRequest -Uri $uri -OutFile $file -MaximumRetryCount 3 -TimeoutSec 45
+            if ((Get-FileHash -LiteralPath $file).Hash -ne $digest) { throw 'Unexpected Windows package' }
+          }
+          Add-Type -Name Window -Namespace ReleaseQA -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern System.IntPtr FindWindow(string type, string caption);
+          [System.Runtime.InteropServices.DllImport("user32.dll")]
+          public static extern bool IsWindowVisible(System.IntPtr hwnd);
+          [System.Runtime.InteropServices.DllImport("user32.dll")]
+          public static extern uint GetWindowThreadProcessId(System.IntPtr hwnd, out uint pid);
+          [System.Runtime.InteropServices.DllImport("user32.dll",SetLastError=true)]
+          public static extern bool RegisterHotKey(System.IntPtr hwnd, int id, uint mods, uint key);
+          [System.Runtime.InteropServices.DllImport("user32.dll")]
+          public static extern bool UnregisterHotKey(System.IntPtr hwnd, int id);
+          public static bool InUse() {
+            if (RegisterHotKey(System.IntPtr.Zero,2452,2,73)) {
+              if (!UnregisterHotKey(System.IntPtr.Zero,2452)) throw new System.Exception("Test key not released");
+              return false;
+            }
+            if (System.Runtime.InteropServices.Marshal.GetLastWin32Error() != 1409) throw new System.Exception("Shortcut check failed");
+            return true;
+          }
+          '@
+          function Test-Window([string]$caption) {
+            $hwnd = [ReleaseQA.Window]::FindWindow($null,$caption)
+            if (![ReleaseQA.Window]::IsWindowVisible($hwnd)) { return $false }
+            [uint32]$processId = 0
+            [void][ReleaseQA.Window]::GetWindowThreadProcessId($hwnd,[ref]$processId)
+            return (Get-Process -Id $processId -ErrorAction Ignore).Path -eq $app
+          }
+          if ((Test-Path $app) -or (Test-Path $profileDir) -or [ReleaseQA.Window]::InUse()) { throw 'Desktop not empty' }
+          Assert-NoStartup
+          $old = "$env:RUNNER_TEMP\prior.exe"
+          $new = "$env:RUNNER_TEMP\candidate.exe"
+          $earlier = $mode -eq 'older'
+          $prefs = @{ api_base=$public.Replace('/desktop',''); hotkey='ctrl+i'; use_guidelines=$false }
+          if ($earlier) {
+            $previous = '0.2.37'
+            Get-Package "https://github.com/markbekhit/RadSpeed/releases/download/desktop-v0.2.37/RadSpeed_0.2.37_x64-setup.exe" "ec7caa15b9a305ce122899c735aa9481abe654906f23dbd7189c2067f8b7b3fa" $old
+          } else {
+            $previous = '0.2.40'
+            Get-Package "$source/56fc932d6aa141ee4756a8444134576913339361/desktop/RadSpeed_0.2.40_x64-setup.exe" "04fe45395a64533a5d31447905d0a9b209ac9d21fdfb540f3cf4fb5df6d8d223" $old
+            $prefs.hotkey = 'ctrl+shift+j'
+            $prefs.enable_global_hotkey = $false
+            $prefs.start_with_windows = $false
+            $prefs.auto_check_updates = $mode -eq 'current'
+          }
+          $setup = Start-Process $old -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -or (Get-Item $app).VersionInfo.ProductVersion -ne $previous) { throw 'Initial setup failed' }
+          Write-Host "Installed $previous for this user"
+          [void][IO.Directory]::CreateDirectory($profileDir)
+          $settingsFile = Join-Path $profileDir 'config.json'
+          $prefs | ConvertTo-Json | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
+          if ($mode -eq 'package') {
+            Get-Package "$source/$env:GITHUB_SHA/desktop/$targetName" $targetDigest $new
+            $setup = Start-Process $new -ArgumentList '/P /UPDATE /R /ARGS' -PassThru
+            if (!$setup.WaitForExit(90000) -or $setup.ExitCode) { throw 'Package upgrade failed' }
+          } else {
+            $channel = if ($earlier) { "$source/main/desktop" } else { $public }
+            $manifest = Invoke-RestMethod "$channel/update.json"
+            $package = $manifest.platforms.'windows-x86_64'
+            if ($manifest.version -ne $target -or $package.url -ne "$channel/$targetName") { throw 'Feed not current' }
+            Get-Package $package.url $targetDigest $new
+            $client = Start-Process $app -PassThru
+            Wait-Until 'Previous client started its own update' 135 { $client.HasExited }
+          }
+          Wait-Until 'New version at original path' 75 { (Test-Path $app) -and (Get-Item $app).VersionInfo.ProductVersion -eq $target }
+          if ((Get-FileHash $app).Hash -ne $appDigest) { throw 'Installed binary mismatch' }
+          $expected = if ($earlier) { 'RadSpeed' } else { 'RadSpeed Settings' }
+          Wait-Until 'Relaunched' 50 { Test-Window $expected }
+          $registration = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'RadSpeed')
+          if ($registration.Count -ne 1 -or $registration[0].DisplayVersion -notlike "$target*") { throw 'Expected one installation' }
+          $after = Get-Content -Raw -LiteralPath $settingsFile | ConvertFrom-Json
+          foreach ($k in $prefs.Keys) {
+            if ($after.$k -ne $prefs[$k]) { throw 'Preference changed' }
+          }
+          Assert-NoStartup
+          if ([ReleaseQA.Window]::InUse() -ne $earlier) { throw 'Shortcut state changed' }
+          Write-Host 'Passed - one installation, preferences, sign-in and shortcut state'
+          $open = Start-Process $app -ArgumentList '--reader' -PassThru
+          Wait-Until 'Reader connection window opened by the upgraded app' 75 { Test-Window 'Connect a computer | RadSpeed Reader' }
+          Wait-Until 'One running app' 15 { $open.HasExited -and @(Get-Process radspeed).Count -eq 1 }
