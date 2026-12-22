@@ -76,7 +76,7 @@ jobs:
           }
           '@
           function Test-Window([string]$caption) {
-            $hwnd = [ReleaseQA.Window]::FindWindow($null,$caption)
+            $hwnd = [ReleaseQA.Window]::FindWindow([NullString]::Value,$caption)
             if (![ReleaseQA.Window]::IsWindowVisible($hwnd)) { return $false }
             [uint32]$processId = 0
             [void][ReleaseQA.Window]::GetWindowThreadProcessId($hwnd,[ref]$processId)
@@ -99,7 +99,7 @@ jobs:
             $prefs.start_with_windows = $false
             $prefs.auto_check_updates = $mode -eq 'current'
           }
-          $shellReady = [ReleaseQA.Window]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero
+          $shellReady = [ReleaseQA.Window]::FindWindow('Shell_TrayWnd',[NullString]::Value) -ne [IntPtr]::Zero
           Write-Host "Windows desktop shell present - $shellReady"
           $setup = Start-Process $old -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -or (Get-Item $app).VersionInfo.ProductVersion -ne $previous) { throw 'Initial setup failed' }
@@ -136,7 +136,8 @@ jobs:
               }
             } else {
               foreach ($p in $running) {
-                Write-Host "Responsive $($p.Responding), visible $($p.MainWindowHandle -ne [IntPtr]::Zero), same binary $($p.Path -eq $app)"
+                $kind = if ($p.MainWindowTitle -match 'RadSpeed Settings') { 'Settings' } elseif ($p.MainWindowTitle -match 'RadSpeed') { 'RadSpeed' } else { 'Other' }
+                Write-Host "Title group $kind. Responsive $($p.Responding), visible $($p.MainWindowHandle -ne [IntPtr]::Zero), same binary $($p.Path -eq $app)"
               }
               throw
             }
